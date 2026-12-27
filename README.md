@@ -1,14 +1,29 @@
-# 一盆晴雨 · PlantLab
+# 一盆晴雨 · PlantLab 3.1
 
-基于 STM32F429 的双屏电子盆栽。DHT11 测量空气温湿度，4.3 英寸 RGB LCD 显示彩色像素花园，128×64 OLED 独立显示植物、读数和生长进度。支持按键、触摸、红外遥控和局域网浇水。
+在阿波罗 STM32F429 上养一盆像素植物。4.3 英寸 LCD 显示花园，DHT11 采集温湿度。P7 可以接 OLED 副屏，也可以换成 OV5640 摄像头，用手势浇水、换植物。两种接法共用一份固件。
 
-![六种场景预览：向日葵、仙人掌、樱花、干燥、历史曲线、遥控指南](docs/preview.png)
+![倾斜时枝叶随风弯曲，快速摇动时花盆睁大眼睛](docs/motion.png)
 
-上图由同一份固件绘图代码在电脑上生成。下图是通过 ST-Link 从实机读回的屏幕缓冲区：
+上图是用固件绘图代码和模拟加速度生成的效果预览。下图是从板上读回的 OLED 显存。
 
-| LCD | OLED |
-| --- | --- |
-| ![LCD](docs/lcd-live.png) | ![OLED](docs/oled-live.png) |
+![OLED 预览：植物、时间、温湿度和生长条](docs/oled-live.png)
+
+## 开机与交互
+
+**先断电再换模块。** 固件只在启动时选择 P7 的用途。读到 OV5640 的芯片编号就启动摄像头；连续三次未读到且确认摄像头掉电控制脚为高，就启用 OLED 输出。这一步不能确认 OLED 是否插好。如果装了摄像头却进入 OLED 模式，请断电后检查插接方向和接触情况。
+
+开机后将板子放稳，手移开镜头和 U12，等主屏出现后再等约 2 秒。按 KEY2 进入演示模式即可观察植物生长。
+
+| 输入 | 动作 | 花园反应 |
+| --- | --- | --- |
+| MPU9250 | 左右倾斜、轻摇、短促加速 | 枝叶弯曲、落叶、惊讶表情 |
+| AP3216C（U12） | 靠近约半秒后移开，或停留约 1.5 秒 | 浇水或施肥 |
+| OV5640 | 左右横挥超过约三分之一画幅 | 切换上一种或下一种植物 |
+| OV5640 | 五指朝画面上方张开，保持约 0.5～1 秒 | 浇水 |
+
+按遥控器 **7** 或在实测主页短按两次 **KEY1** 打开感应页。OLED 模式显示接近值与倾斜状态，摄像头模式显示实时画面，黄色十字标记候选区域。按 **8** 或在感应页按 **KEY0** 重新校准。按 **9** 或在感应页按 **KEY2** 切换交互模式：OLED 版开关近距感应，摄像头版循环双通道、仅近距、仅镜头、暂停手势。摄像头预览页短按 **WK_UP** 翻转画面 180°。按 **KEY1** 返回。
+
+摄像头手势在花园主页和预览页生效。建议从镜头前 20～35 cm 试起，手势之间将手移出画面，间隔至少 1.1 秒。双通道下近距感应优先；移动板子时会暂停手势判断。识别在板上完成：将 RGB565 图像采样到 80×60，用背景差分、肤色、连通区轨迹和手指轮廓判断动作。光线、手套和相似颜色的背景可能影响识别。图像只在内存处理，不保存或上传。
 
 ## 快速体验
 
@@ -19,7 +34,7 @@
 本仓库公开应用层源码、测试和图形生成工具。配套课程例程包含仅限学习使用的驱动，需从你有权使用的阿波罗 STM32F429 HAL 实验资料中本地导入。导入脚本不下载文件、不改原压缩包。
 
 1. 使用 Windows、Python 3.11 或更新版本、Keil µVision 5、ARM Compiler 5、Keil.STM32F4xx_DFP 2.9.0。建议克隆到纯英文路径。图形脚本使用 Windows 本机的微软雅黑粗体 `msyhbd.ttc` 和 Consolas 粗体 `consolab.ttf`。
-2. 将 `实验4.zip`（OLED 显示）、`实验5.zip`（电容触摸）、`实验6.zip`（DHT11 与 IIC）、`实验10.zip`（网络通信）放在同一目录。压缩包内部需要保留课程原始目录名，所用模块见 [导入脚本](tools/prepare.py)。
+2. 将 `实验4.zip`（OLED 显示）、`实验5.zip`（电容触摸）、`实验6.zip`（DHT11 与 IIC）、`实验9.zip`（实验44 照相机实验）、`实验10.zip`（网络通信）放在同一目录。压缩包内部需要保留课程原始目录名，所用模块见 [导入脚本](tools/prepare.py)。
 3. 在仓库根目录用 PowerShell 执行：
 
 ```powershell
@@ -33,20 +48,22 @@ python tools/prepare.py
 
 ## 接线与操作
 
-先断电。RGB LCD 接 TFTLCD，OLED 采用 8080 并口接 P7，靠板角对齐，留空 PWDN/XCLK 一列。摄像头和 SD 卡与 OLED 共用部分引脚，使用此工程时取下。DHT11 四脚接 U10，网孔面朝板外；P11 短接 ADC 与 TPAD，开机时手指离开触摸区。
+先断电。RGB LCD 接 TFTLCD。P7 接 OV5640 或 128×64 OLED，二选一；OLED 使用 8080 并口，靠板角对齐，留空 PWDN/XCLK 一列。SDIO 与 P7 共用部分引脚，请取下 SD 卡。DHT11 四脚接 U10，网孔面朝板外；P11 短接 ADC 与 TPAD，开机时手指离开触摸区。
 
 | 按键 | 短按 | 长按约 0.85 秒 |
 | --- | --- | --- |
 | KEY0 | 浇水，TPAD 同效 | 施肥 |
-| KEY1 | 实测看曲线，演示换天气，子页返回 | 切换植物 |
+| KEY1 | 实测看曲线，再按进感应页；演示换天气 | 切换植物 |
 | KEY2 | 切换实测与演示 | 自动 / 白天 / 夜晚 |
 | WK_UP | 实测保存，演示重播种 | 启动网页服务 |
 
 红外遥控：Logo 开关帮助页；1 浇水，2 切换植物，3 施肥，4 趋势图，5 昼夜，6 模式，0 开启网页。电脑有线网卡直连配置为 `192.168.1.10/24`，开启服务后用浏览器访问 `http://192.168.1.30/`。该服务供实验局域网使用，默认关闭。
 
+按遥控器数字 1、2、3 会返回花园，在大屏底部显示 3.5 秒黄色提示。水分上限为 100；肥效未用完时再次按 3 只显示剩余次数，只有生长条件合适时才消耗肥效。
+
 ## 生长规则
 
-每 3 秒采样一次，最近 60 次记录绘制为曲线。实测与演示分开计数。水分是模拟值，不是土壤湿度。实测每 10 秒、演示每秒更新一次。环境合适且水分至少 20 时，生长值增加 3，施肥后六次有效生长每次增加 5；环境不适时每次减少 4。生长值达到 85 开花。未收到有效读数时冻结实测生长。
+每 3 秒采样一次，最近 60 次记录绘制为曲线。实测与演示分开计数。水分是模拟值，不是土壤湿度。实测每 10 秒、演示每秒更新一次。环境合适且水分至少 20 时，生长值增加 3，施肥后六次有效生长每次增加 5；环境不适时每次减少 4。生长值达到 85 开花。单次丢样时曲线留空，主页沿用上次读数；连续丢样时冻结实测生长。
 
 | 植物 | 温度 | 相对湿度 |
 | --- | --- | --- |
@@ -58,6 +75,7 @@ python tools/prepare.py
 
 ## 代码与测试
 
+- [摄像头采集](USER/camera.c) · [传感器与输入调度](USER/inputs.c) · [动作与图像识别](USER/interaction.c)
 - [主循环](USER/main.c) · [状态与生长](USER/garden.c) · [传感器时序](drivers/dht11_timing.inc)
 - [LCD 渲染](USER/scene.c) · [OLED 绘制](USER/display.c) · [图形生成](art/generate.py)
 - [红外输入](USER/remote.c) · [网页服务](USER/plant_web.c) · [板级适配](USER/board.c)
@@ -66,8 +84,13 @@ python tools/prepare.py
 
 ```powershell
 python art/generate.py
-gcc -std=c99 -DHOST_PREVIEW -IUSER USER/garden.c USER/scene.c tests/garden_test.c -o garden_test.exe
-.\garden_test.exe
-gcc -std=c99 -DHOST_PREVIEW -IUSER USER/garden.c USER/scene.c tests/upgrade_test.c -o upgrade_test.exe
-.\upgrade_test.exe
+$sources = @('USER/garden.c', 'USER/scene.c', 'USER/interaction.c')
+foreach ($case in 'garden_test','upgrade_test','interaction_test') {
+    gcc -std=c99 -DHOST_PREVIEW -IUSER @sources "tests/$case.c" -o "$case.exe"
+    if ($LASTEXITCODE) { throw "Build failed: $case" }
+    & ".\$case.exe"
+    if ($LASTEXITCODE) { throw "Test failed: $case" }
+}
 ```
+
+`interaction_test` 使用合成图像和运动样本检查手势、摇动分档和防重复触发，生成的 `.raw` 文件为 480×272 RGB565 画面。实物识别效果需在板上确认。

@@ -13,6 +13,7 @@ SOURCES = {
     5: {'实验10 电容触摸按键实验': ('HARDWARE/TPAD/',)},
     6: {'DHT11数字温湿度传感器实验': ('CORE/', 'HALLIB/', 'HARDWARE/', 'SYSTEM/', 'USER/'),
         'IIC实验': ('HARDWARE/24CXX/',)},
+    9: {'实验44 照相机实验': ('HARDWARE/DCMI/', 'HARDWARE/OV5640/')},
     10: {'网络通信实验': ('HARDWARE/LAN8720/', 'MALLOC/', 'LWIP/arch/',
                       'LWIP/lwip-1.4.1/', 'LWIP/lwip_app/lwip_comm/')},
 }

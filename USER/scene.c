@@ -1,3 +1,4 @@
+#include "interaction.h"
 #include "scene.h"
 #include "assets.h"
 #include <stdio.h>
@@ -26,12 +27,22 @@ void history_add(const Garden *g,unsigned demo){
 #define SUN RGB(0xffcc66)
 #define GRAY RGB(0x9bbdb7)
 #define ROSE RGB(0xff9788)
+static int bend;
 static void box(int x,int y,int w,int h,uint16_t col){
     int i,j;uint16_t *p;
     if(x<0){w+=x;x=0;}if(y<0){h+=y;y=0;}
-    if(x+w>480)w=480-x;if(y+h>272)h=272-y;
+    if(x+w>480)w=480-x;
+    if(y+h>272)h=272-y;
     if(w<=0||h<=0)return;
-    for(j=0;j<h;j++){p=page+(j+y)*480+x;for(i=0;i<w;i++)p[i]=col;}
+    for(j=0;j<h;j++){
+        int a=x,b=x+w;
+        if(bend && j+y<160){
+            int offset=bend*(160-j-y)/50;
+            a+=offset;b+=offset;if(a<0)a=0;if(b>312)b=312;
+            if(a>=b)continue;
+        }
+        p=page+(j+y)*480+a;for(i=a;i<b;i++)*p++=col;
+    }
 }
 static void type(int x,int y,const char *s,int cn,uint16_t col,int k){
     int i,j,a,b,n,w=cn?16:10;const uint16_t *glyph;
@@ -123,6 +134,13 @@ static void pot(int happy,unsigned f,int night){
         if(y<23){tile(58+d,86+y,40-2*d,1,RGB(0xc05f3f));tile(60+d,86+y,33-2*d,1,RGB(0xf38a57));tile(61+d,86+y,3,1,RGB(0xffb46c));}
     }
     tile(53,80,50,10,RGB(0x663731));tile(55,82,46,6,RGB(0xca5b40));tile(55,82,42,5,RGB(0xffb46c));tile(58,82,30,1,RGB(0xffdc98));
+    if(io.surprise){
+        for(y=0;y<2;y++){
+            int a=69+18*y;disk(a,96,5,INK);disk(a,96,3,MILK);disk(a,96,1,INK);
+        }
+        disk(78,104,4,INK);disk(78,105,2,ROSE);
+        tile(107,79,3,9,SUN);tile(107,90,3,3,SUN);return;
+    }
     for(y=0;y<2;y++){
         int x=68+17*y; tile(x,94,4,night||f%28<2?2:5,INK);
         if(!night && f%28>=2)tile(x,94,1,2,MILK);
@@ -134,6 +152,14 @@ static void landscape(const Garden *g,unsigned f,int night){
     Climate c=garden_climate(g);int happy=c==MILD||c==NO_DATA,droop=!happy||g->growth<18;
     int y=g->growth<18?70:64-(int)g->growth*30/100,x=78+(happy?swing(f):0),i;
     sky(night?1:(c==DAMP||c==CHILLY)?2:(c==HOT||c==DRY)?3:0,f,c);
+    if(io.tilt>3 || io.tilt<-3){
+        int dir=io.tilt>0?1:-1;
+        for(i=0;i<5;i++){
+            int a=78+dir*((int)((f*5+i*31)%126)-63),b=35+i*9+swing(f+i);
+            tile(a-6,b,13,1,MILK);tile(a-3-dir*3,b+2,7,1,SEA);
+        }
+    }
+    bend=io.tilt+(io.leaves && io.leaves<19?swing(f*3)*4:0);
     if(g->species==1)cactus(x,y+4,g->growth);
     else if(g->species==2)tree(x,y+4,6+g->growth/14,f,g->growth>=68);
     else {
@@ -143,7 +169,15 @@ static void landscape(const Garden *g,unsigned f,int night){
         if(g->growth>=85)blossom(x,y);
         else if(g->growth>=68){disk(x,y,6,INK);disk(x,y-2,5,SUN);tile(x-4,y,9,4,RGB(0x63b34c));}
     }
+    bend=0;
     pot(happy,f,night);
+    if(io.leaves)for(i=0;i<(io.shake==2?15:9);i++){
+        int age=io.leaves-i%6*2,a=78+(i*29%51-25)+swing(f+i)*3+age*(i%3-1)/2;
+        int b=y+i%7+age*3/2;
+        if(age<=0 || b>=113)continue;
+        tile(a-2,b,5,2,INK);tile(a-1,b-1,3,3,g->species==2?ROSE:i%2?SUN:MINT);
+        tile(a+swing(f+i),b-2,2,2,MILK);
+    }
     if(g->rain){for(i=0;i<8;i++){int t=41+(f*4+i*31)%38;tile(52+i*7,t,2,4,SEA);tile(52+i*7,t,1,2,MILK);}}
     else if(g->feed){star(50,64-f%21,SUN);star(102,70-f%25,MILK);}
     else if(happy && !night){x=33+swing(f/2)*3;y=50+swing(f)*2;disk(x-3,y-2,3,MILK);tile(x-4,y,9,5,INK);tile(x-2,y,2,5,SUN);tile(x+2,y,2,5,SUN);tile(x+5,y+1,1,1,INK);}
@@ -182,11 +216,57 @@ static void guide(void){
     }
     txt(18,222,"LOGO / K1",SUN);cn(128,222,Z_back,MILK);
 }
+static void controls_page(void){
+    char s[36];int x,y;
+    box(0,0,480,272,PINE);box(320,0,160,244,INK);
+    if(io.cam && io.preview){
+        for(y=0;y<240;y++){
+            if(io.flip){for(x=0;x<320;x++)page[y*480+x]=io.preview[CAM_W*CAM_H-1-y*CAM_W-x];}
+            else memcpy(page+y*480,io.preview+y*CAM_W,640);
+        }
+        if(io.area>=90 && io.area<=2700 && !io.moving && io.warm==18){
+            x=io.cx*4+2;y=io.cy*4+2;
+            box(x-7,y-1,15,3,INK);box(x-1,y-7,3,15,INK);
+            box(x-6,y,13,1,SUN);box(x,y-6,1,13,SUN);
+        }
+        if(io.warm<18 || io.moving){box(6,6,152,25,PINE);cn(15,9,Z_cal,SUN);}
+    }else if(io.oled){
+        type(28,26,"OLED",0,MINT,2);txt(127,40,"128 x 64",MILK);
+        cn(29,85,Z_shortWater,SEA);cn(174,85,Z_holdFeed,MINT);
+        box(30,115,255,9,INK);
+        if(io.valid)box(30,115,io.ps/4,9,io.nearby?SUN:SEA);
+        cn(29,148,Z_motion,MILK);cn(174,148,Z_shake,MILK);
+        box(30,182,255,2,GRAY);box(151+6*io.tilt,176,12,14,io.shake?SUN:MINT);
+        txt(31,208,"AP3216C  +  MPU9250",GRAY);
+    }else txt(84,109,"OV5640 OFFLINE",ROSE);
+    cn(332,8,Z_vision,MINT);cn(405,8,io.mode==BOTH?Z_all:io.mode==CAM_ONLY?Z_camOnly:io.mode==AIR_ONLY?Z_apOnly:Z_pause,SUN);
+    if(io.oled){
+        txt(332,36,"P7  OLED",MINT);
+        sprintf(s,"SHAKE %u",io.shakes);txt(332,65,s,io.shake?SUN:MILK);
+    }else{
+    sprintf(s,"CAM %2d FPS",io.fps);txt(332,33,s,io.cam?MILK:ROSE);
+    cn(332,55,Z_hand,GRAY);sprintf(s,"%d",io.fingers);txt(373,55,s,SUN);cn(393,55,Z_palm,MILK);
+    cn(332,77,Z_wave,SEA);
+    }
+    box(332,101,134,1,PINE);
+    if(io.ap && io.valid)sprintf(s,"PS %d/%d",io.ps,io.base);else strcpy(s,"PS --");
+    txt(332,107,s,io.nearby?SUN:io.ap?MILK:ROSE);
+    cn(332,130,Z_shortWater,SEA);cn(402,130,Z_holdFeed,MINT);
+    sprintf(s,"ALS %d",io.als);txt(332,153,s,GRAY);
+    if(io.imu)sprintf(s,"IMU %+d",io.tilt);else strcpy(s,"IMU OFFLINE");
+    txt(332,179,s,io.imu?MILK:ROSE);
+    sprintf(s,"%+d %+d",io.ax,io.ay);txt(332,203,s,io.shake?SUN:GRAY);
+    txt(10,248,"K0/8",SUN);cn(58,248,Z_level,MILK);
+    txt(127,248,"K1/7",SUN);cn(175,248,Z_back,MILK);
+    txt(244,248,"K2/9",SUN);cn(292,248,Z_adjust,MILK);
+    if(!io.oled){txt(362,248,"UP 180",SUN);cn(430,248,Z_flip,MILK);}
+}
 void scene_draw(const Garden *g,unsigned demo,unsigned h,unsigned m,unsigned frame,const char *notice){
     const char *const names[]={Z_sun,Z_cactus,Z_sakura};
     const char *const state[]={Z_no,Z_warm,Z_cold,Z_hot,Z_dry,Z_wet,Z_need};
     Climate c=garden_climate(g);char s[40];int i,night=light==2 || (!light && (h>=19||h<6));
     const char *stage=g->growth<18?Z_wilt:g->growth<42?Z_seed:g->growth<68?Z_leaf:g->growth<85?Z_bud:Z_bloom;
+    if(screen==3){controls_page();return;}
     if(screen==1) history(&charts[demo]);else if(screen==2)guide();else {
         landscape(g,frame,night);
         box(9,8,116,25,PINE);cn(16,11,Z_title,MILK);cn(87,11,demo?Z_demo:Z_live,demo?SUN:MINT);
@@ -212,14 +292,37 @@ void scene_draw(const Garden *g,unsigned demo,unsigned h,unsigned m,unsigned fra
     }
     box(0,244,480,28,RGB(0x0b2429));
     if(notice){
-        txt(12,249,notice,SUN);
-        if(!strcmp(notice,"WEB ON"))txt(140,249,"http://192.168.1.30",MILK);
+        if (notice[0]>='1' && notice[0]<='3' && notice[1]==' ') {
+            box(0,244,480,28,SUN);
+            sprintf(s,"IR  %c",notice[0]);txt(14,249,s,INK);
+            if (notice[0]=='1') {
+                cn(88,249,Z_watered,INK);cn(210,249,Z_water,INK);
+                sprintf(s,"%u%%",g->water);txt(251,249,s,INK);
+                if (!strcmp(notice,"1 FULL")) txt(314,249,"FULL",INK);
+            } else if (notice[0]=='2') {
+                cn(88,249,Z_switch,INK);cn(210,249,names[g->species],INK);
+            } else {
+                cn(88,249,!strcmp(notice,"3 FED")?Z_fed:Z_wait,INK);
+                cn(210,249,Z_fert,INK);sprintf(s,"x%u",g->feed);txt(251,249,s,INK);
+            }
+        } else if(!strncmp(notice,"CAM:",4) || !strncmp(notice,"AP:",3)){
+            int cam=notice[0]=='C';
+            txt(14,249,cam?"OV5640":"AP3216C",MINT);
+            if(cam){
+                cn(104,249,notice[5]=='P'?Z_open:notice[5]=='L'?Z_left:Z_right,SUN);
+                cn(168,249,notice[5]=='P'?Z_watered:Z_switch,MILK);
+                if(notice[5]!='P')cn(284,249,names[g->species],MINT);
+            }else cn(104,249,notice[4]=='F'?Z_holdFeed:Z_shortWater,SUN);
+        } else {
+            txt(12,249,notice,SUN);
+            if(!strcmp(notice,"WEB ON"))txt(140,249,"http://192.168.1.30",MILK);
+        }
     } else {
         txt(12,249,"K0",MINT);cn(38,249,Z_k0,MILK);
-        txt(94,249,"K1",MINT);cn(119,249,screen?Z_back:demo?Z_weather:Z_k1,MILK);
+        txt(94,249,"K1",MINT);cn(119,249,screen==1?(io.oled?Z_sensorPage:Z_toCam):screen?Z_back:demo?Z_weather:Z_k1,MILK);
         txt(178,249,"K2",MINT);cn(203,249,demo?Z_live:Z_demo,MILK);
         txt(263,249,"UP",MINT);cn(290,249,demo?Z_seedbtn:Z_up,MILK);
         if(network==1)txt(349,249,"192.168.1.30",SEA);
-        else {cn(353,249,Z_long,GRAY);txt(390,249,"K1",MINT);cn(416,249,Z_switch,MILK);}
+        else {txt(361,249,"7",MINT);cn(380,249,Z_vision,MILK);}
     }
 }

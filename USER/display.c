@@ -1,15 +1,14 @@
 #include "display.h"
 #include "sys.h"
 #include "oled.h"
-#include "dht11.h"
+#include "interaction.h"
 #include "lcd.h"
 #include <stdio.h>
 #include <string.h>
 extern u8 OLED_GRAM[128][8];
 #include "scene.h"
-#define INK 0xc7faU
 #define NIGHT 0x08e5U
-#define GOLD 0xfe49U
+volatile unsigned oled_refreshes;
 static void rect(int x,int y,int w,int h,u8 on)
 {
     int i,j;
@@ -63,12 +62,22 @@ static void plant(const Garden *g,unsigned hour,unsigned frame)
     else if(g->growth>=68)pixel_art(33+wind,15,bud,5,0);
     rect(14,60,44,1,1);rect(20,42,32,5,1);rect(22,43,28,2,0);
     for(y=0;y<13;y++){d=y/4;rect(22+d,47+y,28-2*d,1,1);}
+    if(io.surprise){
+        rect(29,49,4,4,0);rect(40,49,4,4,0);rect(34,54,5,4,0);
+        rect(55,35,2,5,1);rect(55,42,2,2,1);return;
+    }
     rect(30,50,2,frame%25==0?1:3,0);rect(40,50,2,frame%25==0?1:3,0);
     rect(34,ok?55:54,4,1,0);rect(33,ok?54:55,1,1,0);rect(38,ok?54:55,1,1,0);
     if(g->rain) {rect(56,35,7,1,1);rect(59,32,1,7,1);}
 }
-void display_start(void) { LCD_Clear(NIGHT); }
-void display_garden(const Garden *g,unsigned demo,unsigned hour,unsigned minute,unsigned frame,const char *notice)
+void display_start(void){
+    LCD_Clear(NIGHT);
+    if(io.oled){
+        OLED_CS=1;OLED_WR=1;OLED_RD=1;
+        OLED_Init();
+    }
+}
+static void draw_oled(const Garden *g,unsigned demo,unsigned hour,unsigned minute,unsigned frame,const char *notice)
 {
     int i;char s[55];
     memset(OLED_GRAM,0,sizeof(OLED_GRAM));
@@ -79,10 +88,15 @@ void display_garden(const Garden *g,unsigned demo,unsigned hour,unsigned minute,
     OLED_ShowString(75,12,(u8*)s,16);
     if(g->valid) sprintf(s,"H%3d %%",g->humidity); else strcpy(s,"H -- %");
     OLED_ShowString(75,28,(u8*)s,16);
-    OLED_ShowString(75,43,(const u8*)(notice?notice:garden_label(garden_climate(g))),12);
+    /* Limit the status to the eight characters that fit beside the plant. */
+    strncpy(s,notice?notice:garden_label(garden_climate(g)),8);s[8]=0;
+    OLED_ShowString(75,43,(const u8*)s,12);
     rect(75,56,49,1,1);rect(75,61,49,1,1);rect(75,56,1,6,1);rect(123,56,1,6,1);rect(77,58,45*g->growth/100,2,1);
-    OLED_Refresh_Gram();
-    if(lcddev.width>=480 && lcddev.height>=272){
+    OLED_Refresh_Gram();oled_refreshes++;
+}
+void display_garden(const Garden *g,unsigned demo,unsigned hour,unsigned minute,unsigned frame,const char *notice){
+    if(io.oled)draw_oled(g,demo,hour,minute,frame,notice);
+    if(lcddev.width==480 && lcddev.height==272){
         scene_draw(g,demo,hour,minute,frame,notice);
         LCD_Color_Fill(0,0,479,271,scene_buffer());
     }

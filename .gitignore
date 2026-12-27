@@ -26,3 +26,6 @@ __pycache__/
 *.o
 *.pyc
 .WeDrive
+/tilt.raw
+/shake.raw
+/controls.raw

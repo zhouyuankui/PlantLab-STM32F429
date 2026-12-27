@@ -6,7 +6,7 @@
 #include "usart.h"
 #include "sdram.h"
 #include "lcd.h"
-#include "oled.h"
+#include "interaction.h"
 #include "dht11.h"
 #include "pcf8574.h"
 #include "24cxx.h"
@@ -22,7 +22,7 @@ void board_start(void)
     const char *b=__TIME__;
     HAL_Init(); Stm32_Clock_Init(360,25,2,8); delay_init(180); uart_init(115200);
     LED_Init(); KEY_Init(); SDRAM_Init(); LCD_Init(); LCD_Display_Dir(1);
-    OLED_Init(); PCF8574_Init();
+    PCF8574_Init(); LCD_Clear(0x1186); inputs_init();
     /* DHT11 data and PCF8574 INT share this pulled-up pin. */
     DHT11_Init();
     pad_ok=(TPAD_Init(2)==0 && tpad_default_val>0 && tpad_default_val<15000);
