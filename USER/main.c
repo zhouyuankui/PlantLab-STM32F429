@@ -19,6 +19,29 @@ volatile u32 ir_actions[3];
 static const char *notice;
 static u32 notice_at;
 static void hint(const char *s){notice=s;notice_at=HAL_GetTick();}
+static u32 last_step;
+unsigned sample_missed;
+volatile unsigned web_start_requested;
+Garden *app_plant(void){return demo?&example:&live;}
+/* Called by lwIP in the main loop only, after validating the target mode. */
+void app_control(unsigned cmd){
+    Garden *g=app_plant();
+    switch(cmd){
+        case WEB_WATER:garden_water(g);screen=0;hint("WEB: WATER");break;
+        case WEB_FEED:if(!g->feed)g->feed=6;screen=0;hint("WEB: FED");break;
+        case WEB_LIVE:case WEB_DEMO:
+            demo=cmd==WEB_DEMO;last_step=HAL_GetTick();screen=0;notice=0;break;
+        case WEB_CAL:inputs_reset();hint("CAL: CLEAR VIEW");break;
+        case WEB_FLIP:io.flip=!io.flip;vision_reset();break;
+        case WEB_SEED:if(demo){garden_reset(g);hint("SEEDED");}break;
+        default:
+            if(cmd>=WEB_SCREEN)screen=cmd-WEB_SCREEN;
+            else if(cmd>=WEB_INPUT){io.mode=cmd-WEB_INPUT;inputs_reset();}
+            else if(cmd>=WEB_WEATHER){if(demo){scenario=cmd-WEB_WEATHER;garden_preset(g,scenario);screen=0;}}
+            else if(cmd>=WEB_LIGHT)light=cmd-WEB_LIGHT;
+            else {g->species=cmd-WEB_SPECIES;screen=0;hint("WEB: PLANT");}
+    }
+}
 /* Report a short press on release. A hold fires once, never also a tap. */
 static u8 action(u32 now){
     static u8 last,stable,held;
@@ -35,22 +58,23 @@ static u8 action(u32 now){
 }
 int main(void)
 {
-    u32 now,last_draw=0,last_touch=0,last_step,last_sample;
+    u32 now,last_draw=0,last_touch=0,last_sample;
     unsigned hour,minute;
-    u8 key,ir,number,event,missed=0;
+    u8 key,ir,number,event;
     Garden *g;
     board_start();display_start();Remote_Init();
     garden_reset(&live);board_restore(&live);
     garden_reset(&example);garden_preset(&example,0);
     last_step=HAL_GetTick();last_sample=last_step-1000U;
     for(;;) {
+        web_poll();
         now=HAL_GetTick();key=action(now);ir=Remote_Scan();
+        if(web_start_requested){web_start_requested=0;key=8;}
         if(screen==3 && key==1)key=12;
         if(screen==3 && key==3)key=13;
         if(screen==3 && key==4)key=14;
         event=inputs_poll(now);
         g=demo?&example:&live;
-        if(web_poll(g,demo))key=1;
         if(now-last_touch>=90U){last_touch=now;if(board_touch())key=1;}
         number=ir_number(ir);
         if(number){
@@ -120,9 +144,9 @@ int main(void)
              * last good display for one period, never invent a measurement. */
             Garden sample=live;
             last_sample=now;board_read(&sample);sensor_attempts++;
-            if(sample.valid){sensor_good++;missed=0;live=sample;}
-            else if(missed)live.valid=0;
-            else missed=1;
+            if(sample.valid){sensor_good++;sample_missed=0;live=sample;}
+            else if(sample_missed)live.valid=0;
+            else sample_missed=1;
             history_add(&sample,0);if(demo)history_add(&example,1);
             printf("DHT valid=%u T=%d H=%d G=%u W=%u\r\n",sample.valid,sample.temp,sample.humidity,live.growth,live.water);
         }

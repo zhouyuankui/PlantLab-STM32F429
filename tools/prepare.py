@@ -107,6 +107,7 @@ def main():
         if not target.exists(): target.write_bytes(data)
     (ROOT/'OBJ').mkdir(exist_ok=True)
     subprocess.run([sys.executable,str(ROOT/'art/generate.py')],check=True)
+    subprocess.run([sys.executable,str(ROOT/'web/pack.py')],check=True)
     for elem in ET.parse(ROOT/'USER/PlantLab.uvprojx').findall('.//FilePath'):
         file=ROOT/'USER'/elem.text.replace('\\','/')
         if not file.is_file(): raise FileNotFoundError(file)

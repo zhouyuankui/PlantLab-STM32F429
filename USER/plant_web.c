@@ -1,65 +1,125 @@
 #include "plant_web.h"
+#include "scene.h"
+#include "interaction.h"
+#include "board.h"
 #include "lwip_comm.h"
 #include "lwip/tcp.h"
 #include "malloc.h"
+#include "web_page.h"
 #include <string.h>
 #include <stdio.h>
 
-/* Optional, direct Ethernet connection. lwIP is polled only in main context. */
-typedef struct { unsigned busy,n;char req[768]; } Session;
+/* One request per connection. Keep each response alive until all segments
+ * have been queued. The compressed document lives in flash, not the heap. */
+typedef struct {
+    unsigned busy,n,left,idle;
+    const unsigned char *next;
+    char buf[2048];
+} Session;
 static Session clients[4];
-static unsigned active,water;
-static const Garden *current;
-static unsigned example_mode;
-static char answer[2400];
-static const char body[]=
-"HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width, initial-scale=1'>"
-"<title>\344\270\200\347\233\206\346\231\264\351\233\250</title><style>body{margin:8vh auto;width:88%%;max-width:560px;background:#123334;color:#fdf7de;font:18px/1.8 sans-serif}"
-"small{color:#a7ebae}b{font-size:30px;color:#65d7ea}button{padding:12px 24px;border:0;background:#ffe09b;color:#153634;font-weight:bold;border-radius:10px;font-size:18px}a{color:#bdf5dc}</style>"
-"<small>PLANT LAB &nbsp; / &nbsp; %s</small><h1>\344\270\200\347\233\206\346\231\264\351\233\250 \302\267 %s</h1>"
-"<p>\346\260\224\346\270\251 <b>%s</b> &nbsp; \347\233\270\345\257\271\346\271\277\345\272\246 <b>%s</b></p>"
-"<p>\347\224\237\351\225\277\345\200\274 %u / 100\343\200\200\350\231\232\346\213\237\346\260\264\345\210\206 %u / 100</p><form method=post action=/water><button>\346\265\207\346\260\264 +25</button> &nbsp; <a href=/>\345\210\267\346\226\260\347\212\266\346\200\201</a></form>"
-"<p><small>\345\275\223\345\211\215\351\241\265\351\235\242\344\270\216\345\274\200\345\217\221\346\235\277\346\250\241\345\274\217\345\220\214\346\255\245\357\274\214\346\274\224\347\244\272\346\225\260\346\215\256\344\270\216\345\256\236\346\265\213\346\225\260\346\215\256\347\213\254\347\253\213\343\200\202</small></p>";
-static const char *names[]={"\345\220\221\346\227\245\350\221\265","\344\273\231\344\272\272\346\216\214","\346\250\261\350\212\261\346\240\221"};
+static unsigned active;
+static const char bad[]="HTTP/1.0 400 Bad Request\r\nConnection: close\r\n\r\n";
+static const char conflict[]="HTTP/1.0 409 Conflict\r\nConnection: close\r\n\r\n";
+static const char missing[]="HTTP/1.0 404 Not Found\r\nConnection: close\r\n\r\n";
+static const char redirect[]="HTTP/1.0 303 See Other\r\nLocation: /\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 static void release(void *arg,err_t e){(void)e;if(arg)((Session*)arg)->busy=0;}
-static err_t finish(struct tcp_pcb *pcb,Session *cl)
-{
-    cl->busy=0;tcp_arg(pcb,NULL);tcp_recv(pcb,NULL);tcp_err(pcb,NULL);tcp_poll(pcb,NULL,0);
+static err_t finish(struct tcp_pcb *pcb,Session *cl){
+    cl->busy=0;tcp_arg(pcb,NULL);tcp_recv(pcb,NULL);tcp_err(pcb,NULL);
+    tcp_sent(pcb,NULL);tcp_poll(pcb,NULL,0);
     if(tcp_close(pcb)!=ERR_OK){tcp_abort(pcb);return ERR_ABRT;}return ERR_OK;
 }
-static err_t timeout(void *arg,struct tcp_pcb *pcb){return finish(pcb,(Session*)arg);}
-static err_t receive(void *arg,struct tcp_pcb *pcb,struct pbuf *b,err_t error)
-{
-    Session *s=arg;
-    const char *resp="HTTP/1.0 404 Not Found\r\nConnection: close\r\n\r\n";
-    char t[16],h[16];
-    if(!b)return finish(pcb,s);
-    tcp_recved(pcb,b->tot_len);
-    if(error!=ERR_OK || s->n+b->tot_len>=sizeof(s->req)){pbuf_free(b);return finish(pcb,s);}
-    s->n+=pbuf_copy_partial(b,s->req+s->n,b->tot_len,0);pbuf_free(b);s->req[s->n]=0;
-    if(!strstr(s->req,"\r\n"))return ERR_OK;
-    if(!strncmp(s->req,"POST /water HTTP/",17)) {
-        water=1;resp="HTTP/1.0 303 See Other\r\nLocation: /\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    } else if(!strncmp(s->req,"GET / HTTP/",11)) {
-        if(current->valid){sprintf(t,"%d C",current->temp);sprintf(h,"%d%%",current->humidity);}
-        else {strcpy(t,"--");strcpy(h,"--");}
-        sprintf(answer,body,example_mode?"\346\274\224\347\244\272":"\345\256\236\346\265\213",names[current->species],t,h,current->growth,current->water);resp=answer;
+static err_t pump(Session *s,struct tcp_pcb *pcb){
+    while(s->left && tcp_sndbuf(pcb)){
+        unsigned len=tcp_sndbuf(pcb);
+        if(len>TCP_MSS)len=TCP_MSS;
+        if(len>s->left)len=s->left;
+        if(tcp_write(pcb,s->next,(u16_t)len,TCP_WRITE_FLAG_COPY)!=ERR_OK)break;
+        s->next+=len;s->left-=len;s->idle=0;
     }
-    if(tcp_write(pcb,resp,(u16_t)strlen(resp),TCP_WRITE_FLAG_COPY)==ERR_OK)tcp_output(pcb);
-    return finish(pcb,s);
+    tcp_output(pcb);
+    return s->left?ERR_OK:finish(pcb,s);
 }
-static err_t accept_client(void *arg,struct tcp_pcb *pcb,err_t e)
-{
+static err_t sent(void *arg,struct tcp_pcb *pcb,u16_t n){
+    Session *s=arg;(void)n;s->idle=0;return pump(s,pcb);
+}
+static err_t timeout(void *arg,struct tcp_pcb *pcb){
+    Session *s=arg;
+    if(++s->idle>5)return finish(pcb,s);
+    return s->next?pump(s,pcb):ERR_OK;
+}
+static const char *snapshot(Session *s){
+    Garden *g=app_plant();History *h=&charts[demo];unsigned j,hour,minute;
+    char *p=s->buf;int n;
+    board_time(&hour,&minute);
+    n=snprintf(p,sizeof(s->buf),
+      "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+      "{\"demo\":%u,\"scenario\":%u,\"species\":%u,\"growth\":%u,\"water\":%u,\"feed\":%u,\"rain\":%u,"
+      "\"valid\":%u,\"stale\":%u,\"temp\":%d,\"humidity\":%d,\"climate\":%u,\"light\":%u,\"screen\":%u,\"hour\":%u,\"minute\":%u,"
+      "\"oled\":%d,\"cam\":%d,\"fps\":%d,\"flip\":%d,\"mode\":%d,\"imu\":%d,\"tilt\":%d,\"shakes\":%u,\"surprise\":%d,"
+      "\"ap\":%d,\"ps\":%d,\"als\":%d,\"base\":%d,\"near\":%d,\"events\":%u,\"last\":%u,\"moving\":%d,\"history\":[",
+      (unsigned)demo,(unsigned)scenario,g->species,g->growth,g->water,g->feed,g->rain,
+      g->valid,demo?0:sample_missed,g->temp,g->humidity,(unsigned)garden_climate(g),light,screen,hour,minute,
+      io.oled,io.cam,io.fps,io.flip,io.mode,io.imu,io.tilt,io.shakes,io.surprise,
+      io.ap&&io.valid,io.ps,io.als,io.base,io.nearby,io.events,io.last,io.moving);
+    if(n<0 || (unsigned)n>sizeof(s->buf)-60*16-4)return bad;
+    p+=n;
+    for(j=0;j<h->n && j<60;j++){
+        unsigned i=(h->pos+60-h->n+j)%60;
+        if(j)*p++=',';
+        if(h->t[i]==-128){memcpy(p,"null",4);p+=4;}
+        else p+=sprintf(p,"[%d,%u]",(int)h->t[i],(unsigned)h->h[i]);
+    }
+    strcpy(p,"]}");return s->buf;
+}
+static unsigned command(const char *name){
+    static const struct {const char *label;unsigned id;} cmds[]={
+        {"water",WEB_WATER},{"feed",WEB_FEED},{"cal",WEB_CAL},{"live",WEB_LIVE},
+        {"demo",WEB_DEMO},{"seed",WEB_SEED},{"flip",WEB_FLIP},
+        {"plant0",10},{"plant1",11},{"plant2",12},{"light0",20},{"light1",21},{"light2",22},
+        {"weather0",30},{"weather1",31},{"weather2",32},{"weather3",33},
+        {"input0",40},{"input1",41},{"input2",42},{"input3",43},
+        {"page0",50},{"page1",51},{"page2",52},{"page3",53}};
+    unsigned i;
+    for(i=0;i<sizeof(cmds)/sizeof(cmds[0]);i++)if(!strcmp(name,cmds[i].label))return cmds[i].id;
+    return 0;
+}
+static const char *route(Session *s){
+    char *line=s->buf,*end=strstr(line," HTTP/1.");unsigned cmd;
+    if(!end || end>strstr(line,"\r\n"))return bad;
+    *end=0;
+    if(!strcmp(line,"GET /state"))return snapshot(s);
+    if(!strcmp(line,"GET /"))return (const char*)web_page;
+    if(!strcmp(line,"POST /water")){app_control(WEB_WATER);return redirect;}
+    if(strncmp(line,"POST /do/",9))return missing;
+    if((line[9]!='0' && line[9]!='1') || line[10]!='/')return bad;
+    if(line[9]-'0'!=demo)return conflict;
+    cmd=command(line+11);
+    if(!cmd)return bad;
+    if((!demo && (cmd==WEB_SEED || (cmd>=WEB_WEATHER && cmd<WEB_INPUT))) ||
+       (!io.cam && (cmd==WEB_FLIP || cmd==WEB_INPUT || cmd==WEB_INPUT+2)))return conflict;
+    app_control(cmd);return snapshot(s);
+}
+static err_t receive(void *arg,struct tcp_pcb *pcb,struct pbuf *b,err_t error){
+    Session *s=arg;const char *resp;
+    if(!b)return s->left?ERR_OK:finish(pcb,s);
+    tcp_recved(pcb,b->tot_len);
+    if(s->next){pbuf_free(b);return ERR_OK;}
+    if(error!=ERR_OK || s->n+b->tot_len>=sizeof(s->buf)){pbuf_free(b);return finish(pcb,s);}
+    s->n+=pbuf_copy_partial(b,s->buf+s->n,b->tot_len,0);pbuf_free(b);s->buf[s->n]=0;
+    if(!strstr(s->buf,"\r\n\r\n"))return ERR_OK;
+    resp=route(s);s->next=(const unsigned char*)resp;
+    s->left=s->next==web_page?sizeof(web_page):strlen(resp);
+    return pump(s,pcb);
+}
+static err_t accept_client(void *arg,struct tcp_pcb *pcb,err_t e){
     unsigned i;(void)arg;(void)e;
     for(i=0;i<4;i++)if(!clients[i].busy){
-        clients[i].busy=1;clients[i].n=0; tcp_arg(pcb,&clients[i]);
-        tcp_recv(pcb,receive);tcp_err(pcb,release);tcp_poll(pcb,timeout,10);return ERR_OK;
+        Session *s=&clients[i];s->busy=1;s->n=s->left=s->idle=0;s->next=NULL;
+        tcp_arg(pcb,s);tcp_recv(pcb,receive);tcp_err(pcb,release);tcp_sent(pcb,sent);tcp_poll(pcb,timeout,2);return ERR_OK;
     }
     tcp_abort(pcb);return ERR_ABRT;
 }
-unsigned web_start(void)
-{
+unsigned web_start(void){
     static unsigned initialized;
     struct tcp_pcb *pcb,*listener;
     if(active)return 1;
@@ -73,12 +133,9 @@ unsigned web_start(void)
     listener=tcp_listen(pcb);if(!listener){tcp_close(pcb);return 2;}
     tcp_accept(listener,accept_client);active=1;return 1;
 }
-unsigned web_poll(Garden *g,unsigned demo)
-{
+void web_poll(void){
     unsigned count=6;
-    if(!active)return 0;
-    current=g;example_mode=demo;
+    if(!active)return;
     while(count-- && ETH_GetRxPktSize(ETH_Handler.RxDesc))lwip_pkt_handle();
     lwip_periodic_handle();
-    if(water){water=0;return 1;}return 0;
 }
